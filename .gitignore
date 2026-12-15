@@ -1,0 +1,6 @@
+*.json
+!infra/**/*.json
+.env*
+*.local.bicepparam
+.DS_Store
+

@@ -1,0 +1,113 @@
+<policies>
+	<inbound>
+		<base />
+		<!-- 0. Sign-in for MCP clients: a call with no token gets a plain 401, with no resource_metadata.
+		     APIM rewrites any resource_metadata to its own private hostname, so the client is left to look up
+		     /.well-known/oauth-protected-resource on the public host it called (served by the oauth-protected-resource API). -->
+		<choose>
+			<when condition="@(!context.Request.Headers.ContainsKey("Authorization"))">
+				<return-response>
+					<set-status code="401" reason="Unauthorized" />
+					<set-header name="WWW-Authenticate" exists-action="override">
+						<value>Bearer</value>
+					</set-header>
+				</return-response>
+			</when>
+		</choose>
+		<!-- 1. Check the caller's own Entra token for Azure Databricks -->
+		<validate-azure-ad-token tenant-id="{{entra-tenant-id}}" header-name="Authorization" failed-validation-httpcode="401" failed-validation-error-message="Unauthorized. A Microsoft Entra token for Azure Databricks is required.">
+			<client-application-ids>
+				__CLIENT_APP_IDS__
+			</client-application-ids>
+			<audiences>
+				<!-- Azure Databricks -->
+				<audience>2ff814a6-3304-4ab8-85cb-cd0e6f879c1d</audience>
+			</audiences>
+		</validate-azure-ad-token>
+		<!-- 2. Pass the same token on to Databricks -->
+		<set-header name="Authorization" exists-action="override">
+			<value>@(context.Request.Headers.GetValueOrDefault("Authorization"))</value>
+		</set-header>
+		<!-- 3. Pick the workspace from X-Databricks-Org-Id, using the genie-workspaces allow-list -->
+		<set-variable name="genieWorkspaces" value="{{genie-workspaces}}" />
+		<set-variable name="genieHost" value="@{
+			var cfg = JObject.Parse((string)context.Variables["genieWorkspaces"]);
+			var id = context.Request.Headers.GetValueOrDefault("X-Databricks-Org-Id", "").Trim();
+			if (id == "") { id = (string)cfg["default"]; }
+			var host = cfg["workspaces"]?[id];
+			return host == null ? "" : (string)host;
+		}" />
+		<choose>
+			<when condition="@(string.IsNullOrEmpty((string)context.Variables["genieHost"]))">
+				<return-response>
+					<set-status code="403" reason="Forbidden" />
+					<set-header name="Content-Type" exists-action="override">
+						<value>application/json</value>
+					</set-header>
+					<set-body>{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"This Databricks workspace isn't enabled on this gateway. Check the Workspace ID, or ask your administrator to add it."}}</set-body>
+				</return-response>
+			</when>
+		</choose>
+		<set-backend-service base-url="@("https://" + (string)context.Variables["genieHost"] + "/ai-gateway/mcp-services/system.ai.genie_one_mcp")" />
+		<!-- 4. Chart widget workaround (see the Appendix in the recap). Remove when Genie or Cowork fixes it. -->
+		<set-variable name="widgetCall" value="@{
+			var b = context.Request.Body?.As<JObject>(preserveContent: true);
+			if (b == null) { return false; }
+			var method = (string)b["method"];
+			if (method != "resources/read" && method != "tools/call") { return false; }
+			if (context.Request.Headers.ContainsKey("Mcp-Session-Id")) { return false; }
+			var p = b["params"] as JObject;
+			if (p == null) { return false; }
+			var m = p["_meta"] as JObject;
+			return m == null || m["io.modelcontextprotocol/protocolVersion"] == null;
+		}" />
+		<choose>
+			<when condition="@((bool)context.Variables["widgetCall"])">
+				<set-header name="MCP-Protocol-Version" exists-action="override">
+					<value>2026-07-28</value>
+				</set-header>
+				<set-header name="Mcp-Method" exists-action="override">
+					<value>@((string)context.Request.Body.As<JObject>(preserveContent: true)["method"])</value>
+				</set-header>
+				<set-header name="Mcp-Name" exists-action="override">
+					<value>@{
+						var p = context.Request.Body.As<JObject>(preserveContent: true)["params"];
+						return (string)(p["name"] ?? p["uri"]) ?? "";
+					}</value>
+				</set-header>
+				<set-body>@{
+					var b = context.Request.Body.As<JObject>(preserveContent: true);
+					var p = (JObject)b["params"];
+					var m = (p["_meta"] as JObject) ?? new JObject();
+					var caps = new JObject(new JProperty("extensions", new JObject(new JProperty("io.modelcontextprotocol/ui", new JObject(new JProperty("mimeTypes", new JArray("text/html;profile=mcp-app")))))));
+					m["io.modelcontextprotocol/protocolVersion"] = "2026-07-28";
+					m["io.modelcontextprotocol/clientInfo"] = new JObject(new JProperty("name", "copilot-widget-host"), new JProperty("version", "1.0"));
+					m["io.modelcontextprotocol/clientCapabilities"] = caps;
+					p["_meta"] = m;
+					return b.ToString(Newtonsoft.Json.Formatting.None);
+				}</set-body>
+			</when>
+		</choose>
+	</inbound>
+	<backend>
+		<!-- 5. Forward and stream the reply back -->
+		<forward-request timeout="300" buffer-response="false" />
+	</backend>
+	<outbound>
+		<base />
+	</outbound>
+	<on-error>
+		<base />
+		<!-- A token that fails the check gets the same plain 401, so clients sign in again through the public host -->
+		<choose>
+			<when condition="@(context.LastError.Source == "validate-azure-ad-token")">
+				<return-response>
+					<set-status code="401" reason="Unauthorized" />
+					<set-header name="WWW-Authenticate" exists-action="override">
+						<value>Bearer error="invalid_token"</value>
+					</set-header>
+				</return-response>
+			</when>
+		</choose>
+	</on-error>
+</policies>

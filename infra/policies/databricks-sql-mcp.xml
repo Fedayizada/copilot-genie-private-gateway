@@ -1,0 +1,43 @@
+<policies>
+	<inbound>
+		<base />
+		<!-- 1. Check the caller's own Entra token for Azure Databricks -->
+		<validate-azure-ad-token tenant-id="{{entra-tenant-id}}" header-name="Authorization" failed-validation-httpcode="401" failed-validation-error-message="Unauthorized. A Microsoft Entra token for Azure Databricks is required.">
+			<client-application-ids>
+				__CLIENT_APP_IDS__
+			</client-application-ids>
+			<audiences>
+				<audience>2ff814a6-3304-4ab8-85cb-cd0e6f879c1d</audience>
+			</audiences>
+		</validate-azure-ad-token>
+		<!-- 2. Pass the same token on to Databricks -->
+		<set-header name="Authorization" exists-action="override">
+			<value>@(context.Request.Headers.GetValueOrDefault("Authorization"))</value>
+		</set-header>
+		<!-- 3. Block the tool that runs arbitrary SQL -->
+		<set-variable name="rpcTool" value="@{ var b = context.Request.Body?.As<Newtonsoft.Json.Linq.JObject>(preserveContent: true); return (string)b?["method"] == "tools/call" ? (string)b?["params"]?["name"] : ""; }" />
+		<set-variable name="rpcId" value="@{ var b = context.Request.Body?.As<Newtonsoft.Json.Linq.JObject>(preserveContent: true); return b?["id"]?.ToString(Newtonsoft.Json.Formatting.None) ?? "null"; }" />
+		<choose>
+			<when condition="@((string)context.Variables["rpcTool"] == "execute_sql")">
+				<return-response>
+					<set-status code="200" reason="OK" />
+					<set-header name="Content-Type" exists-action="override">
+						<value>application/json</value>
+					</set-header>
+					<set-body>@("{\"jsonrpc\":\"2.0\",\"id\":" + (string)context.Variables["rpcId"] + ",\"error\":{\"code\":-32601,\"message\":\"execute_sql is disabled here. This connector is read-only: use execute_sql_read_only for SELECT, SHOW or DESCRIBE.\"}}")</set-body>
+				</return-response>
+			</when>
+		</choose>
+		<!-- 4. Send the call to the workspace's SQL MCP endpoint -->
+		<rewrite-uri template="/api/2.0/mcp/sql" copy-unmatched-params="false" />
+	</inbound>
+	<backend>
+		<forward-request timeout="300" buffer-response="false" />
+	</backend>
+	<outbound>
+		<base />
+	</outbound>
+	<on-error>
+		<base />
+	</on-error>
+</policies>

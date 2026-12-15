@@ -1,0 +1,28 @@
+<policies>
+	<inbound>
+		<base />
+		<!-- Protected resource metadata (RFC 9728) for MCP clients that sign users in themselves.
+		     __RESOURCE__ is the public URL clients call. It is set at deployment because APIM only sees its own hostname. -->
+		<return-response>
+			<set-status code="200" reason="OK" />
+			<set-header name="Content-Type" exists-action="override">
+				<value>application/json</value>
+			</set-header>
+			<set-body>{
+  "resource": "__RESOURCE__",
+  "authorization_servers": ["https://login.microsoftonline.com/{{entra-tenant-id}}/v2.0"],
+  "scopes_supported": ["2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/user_impersonation"],
+  "bearer_methods_supported": ["header"]
+}</set-body>
+		</return-response>
+	</inbound>
+	<backend>
+		<base />
+	</backend>
+	<outbound>
+		<base />
+	</outbound>
+	<on-error>
+		<base />
+	</on-error>
+</policies>
