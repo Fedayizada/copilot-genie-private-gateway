@@ -9,12 +9,16 @@
 
   Bicep can't approve a private endpoint connection on the target resource, so this step runs separately.
 
+.PARAMETER ConnectionName
+  The APIM connection name you verified belongs to your Front Door deployment.
+
 .EXAMPLE
-  ./scripts/approve-private-link.ps1 -ResourceGroup rg-genie -ApimName contoso-genie-apim -FrontDoorProfile contoso-genie-afd -FrontDoorEndpoint contoso-genie-gw
+  ./scripts/approve-private-link.ps1 -ResourceGroup rg-genie -ApimName contoso-genie-apim -FrontDoorProfile contoso-genie-afd -FrontDoorEndpoint contoso-genie-gw -ConnectionName '<verified-connection-name>'
 #>
 param(
     [Parameter(Mandatory)] [string] $ResourceGroup,
     [Parameter(Mandatory)] [string] $ApimName,
+    [Parameter(Mandatory)] [string] $ConnectionName,
     [string] $FrontDoorProfile,
     [string] $FrontDoorEndpoint,
     [switch] $KeepPublicAccess
@@ -22,21 +26,26 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $apimId = az apim show -g $ResourceGroup -n $ApimName --query id -o tsv
-if (-not $apimId) { throw "API Management '$ApimName' not found in '$ResourceGroup'." }
+if ($LASTEXITCODE -ne 0 -or -not $apimId) { throw "Could not find API Management '$ApimName' in '$ResourceGroup'." }
 
-$pending = az network private-endpoint-connection list --id $apimId `
-    --query "[?properties.privateLinkServiceConnectionState.status=='Pending'].id" -o tsv
-if (-not $pending) {
-    $approved = az network private-endpoint-connection list --id $apimId `
-        --query "[?properties.privateLinkServiceConnectionState.status=='Approved'] | length(@)" -o tsv
-    if ([int]$approved -gt 0) { Write-Host 'Front Door private connection is already approved.' }
-    else { Write-Host 'No private endpoint connections yet. Front Door may still be creating its request; wait a few minutes and run again.' }
-} else {
-    foreach ($id in $pending) {
-        az network private-endpoint-connection approve --id $id --description 'Approved for Azure Front Door' | Out-Null
-        Write-Host "Approved $id"
-    }
+function Get-Connection {
+    $json = az network private-endpoint-connection list --id $apimId -o json
+    if ($LASTEXITCODE -ne 0) { throw "Could not list private connections for '$ApimName'." }
+    $connections = @($json | ConvertFrom-Json | Where-Object { $_.name -eq $ConnectionName })
+    if ($connections.Count -ne 1) { throw "Expected one connection named '$ConnectionName' on '$ApimName'. Check the name and retry." }
+    return $connections[0]
 }
+
+$connection = Get-Connection
+if ($connection.properties.privateLinkServiceConnectionState.status -eq 'Pending') {
+    az network private-endpoint-connection approve --id $connection.id --description 'Approved for Azure Front Door' -o none
+    if ($LASTEXITCODE -ne 0) { throw "Could not approve '$ConnectionName'." }
+    $connection = Get-Connection
+}
+if ($connection.properties.privateLinkServiceConnectionState.status -ne 'Approved') {
+    throw "Connection '$ConnectionName' is not approved. Check its status and retry."
+}
+Write-Host "Connection '$ConnectionName' is approved."
 
 if ($FrontDoorProfile -and $FrontDoorEndpoint) {
     # Routes created before the private link is approved aren't pushed to Front Door's edge (404 with X-Cache: CONFIG_NOCACHE).
