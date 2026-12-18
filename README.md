@@ -1,12 +1,25 @@
 # Copilot Genie Private Gateway
 
-Use Databricks Genie in Microsoft 365 Copilot and Copilot Cowork when your Azure Databricks workspace is private.
+Use Azure Databricks Genie in Microsoft 365 Copilot and Copilot Cowork while keeping your Databricks workspace private.
 
-Copilot and Cowork can only reach a public HTTPS endpoint. This sample keeps the workspace private and puts an **AI Gateway** (Azure API Management) in between. Each user signs in with their own Entra account, and their token goes all the way to Databricks, so Genie answers only with data that user can already see in Unity Catalog.
+**The challenge:** Copilot and Cowork require a publicly accessible HTTPS endpoint to connect to remote MCP servers. When you disable public network access to Databricks, they can't connect directly to Genie.
 
-The same gateway can later serve other MCP servers, such as ServiceNow or your own.
+**The solution:** Azure Front Door provides the public HTTPS endpoint. Azure API Management (APIM) connects privately to Databricks. Each user signs in with Microsoft Entra ID, and APIM forwards their token to Databricks so Unity Catalog can enforce their existing data permissions.
+
+You can use the same architecture to expose other private MCP services to internal and external clients.
 
 ![Reference architecture](docs/architecture.png)
+
+## How clients reach the gateway
+
+- **External clients** such as Copilot and Cowork call a public HTTPS endpoint on Azure Front Door. Front Door reaches APIM over Private Link. The Bicep deploys this path.
+- **Internal clients** can reach APIM directly over a private network. For this path, add an APIM private endpoint and configure private DNS for your clients.
+
+In both cases, APIM reaches Databricks over a private endpoint. The workspace stays private.
+
+## Using another private MCP server
+
+Reuse the gateway, network, monitoring and Front Door setup. Add an APIM backend and MCP path for your service, configure private connectivity and DNS, and match the token audience and authentication flow to the service. Replace the Genie workspace routing and chart workaround with any policies your service needs.
 
 ## What gets deployed
 
@@ -57,8 +70,10 @@ All three use the same MCP server, the same policy and the same user token check
 
 ## Deploy
 
+> **Cost:** This sample creates billable resources, including APIM Premium v2 and Front Door Premium. Use a dedicated resource group so you can remove them together. Review network access and authentication before using the sample in your environment.
+
 **Prerequisites**
-- Azure CLI with Bicep. Owner or Contributor plus Network Contributor on the target resource group.
+- Azure CLI with Bicep and PowerShell for step 3. Owner or Contributor plus Network Contributor on the target resource group.
 - The `Microsoft.Databricks` resource provider registered in the deployment subscription (`az provider register --namespace Microsoft.Databricks`). It's required for the private endpoint, even when the workspace is in another subscription.
 - The Databricks workspace's resource ID, workspace ID and hostname (`adb-<workspace-id>.<n>.azuredatabricks.net`).
 
@@ -88,11 +103,14 @@ az deployment group create -g rg-genie-gateway -f infra/main.bicep -p infra/main
 
 API Management Premium v2 takes about 30–45 minutes to create, and turning off its public access takes a while longer.
 
-**3. Finish the private connection.** Approve Front Door's Private Link request, re-save the Front Door route so it reaches the edge, and turn off the gateway's public access:
+**3. Finish the private connection.** In the Azure portal, open your APIM instance's private endpoint connections. Verify the request belongs to your Front Door deployment and copy its **connection name**. If you can't identify it, stop here.
+
+The script approves that connection, re-saves the Front Door route and turns off public access to APIM. Use your deployed names:
 
 ```powershell
 ./scripts/approve-private-link.ps1 -ResourceGroup rg-genie-gateway -ApimName contoso-genie-apim `
-    -FrontDoorProfile contoso-genie-afd -FrontDoorEndpoint contoso-genie-gw
+    -FrontDoorProfile contoso-genie-afd -FrontDoorEndpoint contoso-genie-gw `
+    -ConnectionName '<verified-connection-name>'
 ```
 
 After this step, set `apimPublicNetworkAccess = 'Disabled'` in your parameter file. API Management only accepts that once a private endpoint exists, and leaving it `Enabled` would turn public access back on the next time you deploy.
@@ -100,6 +118,8 @@ After this step, set `apimPublicNetworkAccess = 'Disabled'` in your parameter fi
 **4. Grant Genie One access in Databricks.** Users need workspace access, `USE CATALOG` on `system`, `USE SCHEMA` on `system.ai`, and `EXECUTE` on `system.ai.genie_one_mcp`. See [scripts/grant-genie-access.sql](scripts/grant-genie-access.sql).
 
 **5. Connect.** Use the `genieMcpUrl` or `frontDoorHostname` deployment output with any of the options above.
+
+**Clean up:** When you're done, delete the resource group only if it contains just the sample resources: `az group delete -n rg-genie-gateway`.
 
 ## Sign-in for MCP clients
 
