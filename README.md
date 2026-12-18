@@ -1,8 +1,12 @@
 # Copilot Genie Private Gateway
 
-Use Azure API Management (APIM) to give internal and external clients access to a private MCP server. This sample connects Microsoft 365 Copilot and Copilot Cowork to Azure Databricks Genie.
+Use Azure Databricks Genie in Microsoft 365 Copilot and Copilot Cowork while keeping your Databricks workspace private.
 
-Each user signs in with Microsoft Entra ID. APIM checks the user's token and forwards it to Databricks, where Unity Catalog applies the user's data permissions.
+**The challenge:** Copilot and Cowork require a publicly accessible HTTPS endpoint to connect to remote MCP servers. When you disable public network access to Databricks, they can't connect directly to Genie.
+
+**The solution:** Azure Front Door provides the public HTTPS endpoint. Azure API Management (APIM) connects privately to Databricks. Each user signs in with Microsoft Entra ID, and APIM forwards their token to Databricks so Unity Catalog can enforce their existing data permissions.
+
+You can use the same architecture to expose other private MCP services to internal and external clients.
 
 ![Reference architecture](docs/architecture.png)
 
